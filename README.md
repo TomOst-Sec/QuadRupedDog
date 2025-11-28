@@ -218,3 +218,133 @@ graph LR
     ESP_IMU["BNO055 IMU"] -->|"IMU:r,p,y"| GAIT
 
     classDef hot fill:#922b21,stroke:#e74c3c,color:#fff
+    classDef normal fill:#1a5276,stroke:#2980b9,color:#fff
+
+    class SERIAL,PARSER,PCA,SERVO hot
+    class USER,GAIT,IK,VISION,XIAO_CAM,ESP_IMU normal
+```
+
+## Hardware BOM
+
+| Component | Model | Qty | Role |
+|-----------|-------|-----|------|
+| SBC | Raspberry Pi 4/5 | 1 | Brain — gait, vision, web UI |
+| MCU | ESP32-DevKitC | 1 | Real-time servo control + IMU |
+| Camera MCU | XIAO ESP32-S3 Sense | 1 | Camera streaming over WiFi |
+| PWM Driver | PCA9685 16-ch I2C | 1 | Drives all 12 servos |
+| IMU | BNO055 9-DOF | 1 | Orientation feedback |
+| Servos | Standard hobby servos (50Hz, 500-2500μs) | 12 | 3 DOF per leg × 4 legs |
+| Power Supply | 5V regulated, ≥5A | 1 | Servo power |
+| Logic Level | 3.3V↔5V (if needed) | 1 | Pi↔ESP32 UART level match |
+| Frame | 3D-printed or laser-cut | 1 | Robot chassis |
+
+## Mechanical Design
+
+Four-legged robot with 3 degrees of freedom per leg. Body dimensions: 140mm (front-to-rear) × 80mm (left-to-right) between hip joints. Each leg consists of a hip segment (50mm offset), thigh (55mm), and shin (75mm), giving a total leg reach of approximately 130mm. Default standing height is 80mm from ground to shoulder axis.
+
+Servo mounting: hip servos mount flat on the body plate for lateral rotation, thigh and knee servos mount perpendicular for pitch motion. Right-side servos are direction-mirrored in firmware.
+
+## Software Stack
+
+### Raspberry Pi (Python)
+
+- **Gait Engine** (`gait/walk.py`) — Trot and crawl gait patterns with configurable phase offsets, cycle time, step length/height, and duty factor. Maintains a phase clock and generates per-leg foot trajectories each tick.
+- **Inverse Kinematics** (`gait/kinematics.py`) — Geometric 3-DOF IK solver using law of cosines. Computes hip, thigh, and knee angles from desired foot positions. Includes forward kinematics for verification.
+- **Communication** (`communication/serial_bridge.py`) — Threaded serial bridge over USB/UART at 115200 baud. Sends angle commands, parses IMU responses, supports callbacks for asynchronous IMU updates.
+- **Vision** (`vision/`) — OpenCV-based obstacle detection using Canny edge detection and contour analysis. Camera module supports USB cameras, Pi Camera, and MJPEG WiFi streams from the XIAO. Autonomous obstacle avoidance adjusts velocity based on detected obstacle distance and direction.
+- **Web Interface** (`web/server.py`) — Flask + Flask-SocketIO server with a touch-friendly mobile control UI. D-pad for movement, gait selector, real-time IMU telemetry display. WebSocket-based for low-latency control.
+- **Calibration** (`calibrate.py`) — Interactive terminal tool for zeroing servo positions. Adjust each servo ±1°/±5°, set center offsets, export offset array for ESP32 firmware.
+
+### ESP32 (C++ / PlatformIO)
+
+- **Servo Controller** — PCA9685 I2C PWM driver at address 0x40. Converts angle commands to pulse widths (500-2500μs) with per-servo direction mirroring and calibration offsets. 12 channels mapped to 4 legs × 3 joints.
+- **Command Parser** — Serial RX loop with 256-byte buffer. Parses newline-terminated ASCII commands (ANGLES, SERVO, LEG, CENTER, GETIMU, CALIBRATE, STATUS). Returns OK/ERR acknowledgements.
+- **IMU Interface** — BNO055 9-DOF IMU over I2C at address 0x28. Reads Euler angles at 100Hz. Sends roll/pitch/yaw on request.
+
+### XIAO ESP32-S3 (C++ / PlatformIO)
+
+- **Camera Module** — OV2640 sensor with PSRAM buffer. Captures VGA (640×480) JPEG frames. Serves MJPEG stream on port 81 via HTTP WebServer. Single-frame snapshot endpoint at `/capture`.
+
+## Getting Started
+
+### Prerequisites
+
+- Raspberry Pi 4/5 with Python 3.9+
+- PlatformIO CLI (`pip install platformio`)
+- Hardware assembled and wired per pin mapping below
+
+### 1. Flash the ESP32
+
+```bash
+cd esp32_servo_controller
+pio run --target upload
+pio device monitor  # verify "Ready!" message
+```
+
+### 2. Flash the XIAO Camera
+
+Edit `xiao_camera/src/main.cpp` — set `WIFI_SSID` and `WIFI_PASSWORD` for your network.
+
+```bash
+cd xiao_camera
+pio run --target upload
+pio device monitor  # note the IP address printed on connect
+```
+
+### 3. Set Up the Raspberry Pi
+
+```bash
+cd raspberry_pi
+sudo bash setup_pi.sh
+source venv/bin/activate
+```
+
+### 4. Calibrate Servos
+
+```bash
+cd raspberry_pi
+python calibrate.py
+```
+
+Use the interactive tool to find center offsets for each servo, then update the `SERVO_OFFSETS` array in `esp32_servo_controller/src/main.cpp`.
+
+### 5. Run
+
+```bash
+# Keyboard control (no camera)
+python run_robot.py
+
+# Full controller with camera and web UI
+python main.py
+
+# Test mode (no hardware)
+python main.py --test-mode --no-camera
+```
+
+### 6. Web Interface
+
+Open a browser on the same network:
+
+```
+http://<raspberry-pi-ip>:5000
+```
+
+## Wiring
+
+### Pi ↔ ESP32 (USB Serial)
+
+Connect the ESP32 to the Pi via USB cable. The ESP32 firmware uses `Serial` (USB CDC), so no GPIO wiring is needed for communication.
+
+For hardware UART (alternative):
+
+| Pi Pin | Direction | ESP32 Pin | Signal |
+|--------|-----------|-----------|--------|
+| GPIO14 (TX) | → | GPIO16 (RX2) | Serial command TX |
+| GPIO15 (RX) | ← | GPIO17 (TX2) | Serial response RX |
+| GND | — | GND | Common ground |
+
+### ESP32 ↔ PCA9685 + BNO055 (I2C)
+
+| ESP32 Pin | Signal | Target |
+|-----------|--------|--------|
+| GPIO21 | SDA | PCA9685 SDA, BNO055 SDA |
