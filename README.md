@@ -348,3 +348,93 @@ For hardware UART (alternative):
 | ESP32 Pin | Signal | Target |
 |-----------|--------|--------|
 | GPIO21 | SDA | PCA9685 SDA, BNO055 SDA |
+| GPIO22 | SCL | PCA9685 SCL, BNO055 SCL |
+| 3.3V | VCC | BNO055 VCC |
+| VIN (5V) | VCC | PCA9685 VCC |
+| GND | GND | Common ground |
+
+### PCA9685 → Servos
+
+| PCA9685 Channel | Leg | Joint |
+|-----------------|-----|-------|
+| 0, 1, 2 | Front-Left | Hip, Thigh, Knee |
+| 3, 4, 5 | Front-Right | Hip, Thigh, Knee |
+| 6, 7, 8 | Rear-Left | Hip, Thigh, Knee |
+| 9, 10, 11 | Rear-Right | Hip, Thigh, Knee |
+
+## Project Structure
+
+```
+QuadRupedDog/
+├── raspberry_pi/                # Brain — Python
+│   ├── main.py                  # Full controller (camera + web + gait)
+│   ├── run_robot.py             # Lightweight keyboard controller
+│   ├── calibrate.py             # Interactive servo calibration
+│   ├── config.py                # Central configuration
+│   ├── setup_pi.sh              # Pi environment setup script
+│   ├── requirements.txt         # Python dependencies
+│   ├── __init__.py
+│   ├── gait/                    # Gait generation + inverse kinematics
+│   │   ├── __init__.py
+│   │   ├── walk.py              # GaitGenerator, GaitType
+│   │   └── kinematics.py        # LegKinematics, QuadrupedKinematics
+│   ├── communication/           # Pi ↔ ESP32 serial protocol
+│   │   ├── __init__.py
+│   │   └── serial_bridge.py     # SerialBridge (threaded UART)
+│   ├── vision/                  # Camera + obstacle detection
+│   │   ├── __init__.py
+│   │   ├── camera.py            # Camera, XIAOCamera
+│   │   └── detection.py         # ObstacleDetector
+│   └── web/                     # Remote control web interface
+│       ├── __init__.py
+│       └── server.py            # Flask + SocketIO server
+├── esp32_servo_controller/      # Servo MCU — C++ / PlatformIO
+│   ├── platformio.ini
+│   └── src/
+│       └── main.cpp             # Servo driver + command parser + IMU
+├── xiao_camera/                 # Camera MCU — C++ / PlatformIO
+│   ├── platformio.ini
+│   └── src/
+│       └── main.cpp             # MJPEG stream server
+├── .gitignore
+├── LICENSE
+└── README.md
+```
+
+## Current Status
+
+| Module | Status | Notes |
+|--------|--------|-------|
+| ESP32 servo control | ✅ Complete | PCA9685 driver, command parser, IMU — compiles and tested |
+| Inverse kinematics | ✅ Complete | Geometric 3-DOF solver with forward kinematics |
+| Gait engine | ✅ Complete | Trot + crawl gaits, configurable parameters |
+| Pi ↔ ESP32 comms | ✅ Complete | Threaded serial bridge, full command set |
+| Vision pipeline | ✅ Complete | OpenCV edge/contour detection, multi-source camera |
+| Web interface | ✅ Complete | Touch UI, WebSocket telemetry, gait selection |
+| XIAO camera | 🚧 In Progress | Firmware written, needs WiFi integration testing |
+| Calibration | ✅ Complete | Interactive tool with offset export |
+| Autonomous navigation | 🚧 In Progress | Basic obstacle avoidance, needs field tuning |
+
+## Design Decisions
+
+- **Three nodes instead of one** — Decouples Python-speed planning from μs-precision PWM. The ESP32's RTOS guarantees servo timing even when the Pi is busy processing a camera frame or serving a web request.
+- **ESP32 for servos** — Hardware I2C, dual core, 240MHz clock. The PCA9685 offloads PWM generation to dedicated hardware, freeing both ESP32 cores for communication and IMU processing.
+- **PCA9685 over direct GPIO PWM** — Dedicated 12-bit PWM with 16 channels on a single I2C bus. More precise and consistent than software PWM, and uses only 2 GPIO pins regardless of servo count.
+- **BNO055 IMU** — Sensor-fusion on-chip (no Kalman filter needed on the ESP32). Outputs stable Euler angles directly, reducing compute load on the real-time controller.
+- **Python on Pi** — NumPy for kinematics math, OpenCV for vision, Flask for web UI. Rapid iteration on gait algorithms without reflashing firmware.
+- **Text-based serial protocol** — Human-readable for debugging (`picocom`, `screen`). Parsing overhead is negligible compared to the 20ms servo update period. Each command is self-contained with no session state.
+- **PlatformIO over Arduino IDE** — Pinned library versions in `platformio.ini`, reproducible builds, CLI-driven for CI integration.
+- **XIAO ESP32-S3 for camera** — Built-in OV2640 + PSRAM in a thumb-sized module. WiFi streaming keeps the camera physically decoupled from the Pi, allowing flexible mounting.
+
+## Future Work
+
+- IMU-driven body stabilization (closed-loop pitch/roll correction)
+- Terrain-adaptive gait switching based on IMU disturbance detection
+- SLAM integration using XIAO camera feed
+- Battery voltage monitoring with auto-dock behavior
+- ROS 2 migration for research-grade sensor fusion and planning
+- Reinforcement learning gait optimization in simulation (sim-to-real transfer)
+
+## License
+
+MIT — see [LICENSE](LICENSE).
